@@ -1,0 +1,5 @@
+{
+	"key.category.eurolux.general": "EuRoLux MultiAccount",
+	"key.eurolux.status": "Toggle bridge status / show connection",
+	"text.eurolux.bridge_status": "EuRoLux bridge: %s (%s)"
+}

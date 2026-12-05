@@ -1,0 +1,23 @@
+{
+	"schemaVersion": 1,
+	"id": "eurolux",
+	"version": "${version}",
+	"name": "EuRoLux MultiAccount",
+	"description": "Local bridge between the EuRoLux desktop app and a Minecraft client for safe multi-account coordination.",
+	"authors": [
+		"EuRoLux"
+	],
+	"license": "UNLICENSED",
+	"environment": "client",
+	"entrypoints": {
+		"client": [
+			"com.eurolux.fabric.EuRoLuxMod"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=${loader_version}",
+		"minecraft": "~1.21.11",
+		"java": ">=21",
+		"fabric-api": "*"
+	}
+}

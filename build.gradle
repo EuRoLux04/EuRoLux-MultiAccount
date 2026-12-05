@@ -1,0 +1,37 @@
+plugins {
+	id 'base'
+}
+
+allprojects {
+	group = project.maven_group
+	version = project.project_version
+
+	repositories {
+		mavenCentral()
+		maven {
+			name = 'Fabric'
+			url = 'https://maven.fabricmc.net/'
+		}
+	}
+}
+
+subprojects {
+	// OneDrive aggressively locks build outputs, so keep them outside the synced folder.
+	def externalBuildRoot = new File(
+			System.getenv('LOCALAPPDATA') ?: System.getProperty('java.io.tmpdir'),
+			"EuRoLux-MultiAccount/build/${project.name}")
+	layout.buildDirectory.set(externalBuildRoot)
+
+	tasks.withType(JavaCompile).configureEach {
+		options.encoding = 'UTF-8'
+		options.release = project.java_release as int
+	}
+
+	tasks.withType(Test).configureEach {
+		useJUnitPlatform()
+	}
+
+	tasks.withType(Javadoc).configureEach {
+		options.encoding = 'UTF-8'
+	}
+}

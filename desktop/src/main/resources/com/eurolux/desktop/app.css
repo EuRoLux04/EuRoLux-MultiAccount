@@ -1,0 +1,215 @@
+/*
+ * EuRoLux MultiAccount — dark theme.
+ * Palette: background #14161a / surface #1d2026 / border #2a2e36 / accent #e8b04b.
+ */
+
+.root {
+	-fx-font-family: "Segoe UI", "Inter", sans-serif;
+	-fx-font-size: 13px;
+	-fx-background-color: #14161a;
+	-fx-text-fill: #e6e8ec;
+}
+
+.root-pane {
+	-fx-background-color: #14161a;
+}
+
+/* ---------- Toolbar ---------- */
+
+.toolbar {
+	-fx-background-color: #1d2026;
+	-fx-padding: 10 14;
+	-fx-spacing: 8;
+	-fx-alignment: center-left;
+	-fx-border-color: #2a2e36;
+	-fx-border-width: 0 0 1 0;
+}
+
+.button,
+.toggle-button {
+	-fx-background-color: #2a2e36;
+	-fx-text-fill: #e6e8ec;
+	-fx-background-radius: 6;
+	-fx-border-color: #383d47;
+	-fx-border-radius: 6;
+	-fx-padding: 7 14;
+	-fx-cursor: hand;
+}
+
+.button:hover,
+.toggle-button:hover {
+	-fx-background-color: #343a44;
+}
+
+.button:pressed,
+.toggle-button:pressed {
+	-fx-background-color: #23272f;
+}
+
+.button:focused,
+.toggle-button:focused {
+	-fx-border-color: #e8b04b;
+}
+
+.toggle-button:selected {
+	-fx-background-color: #e8b04b;
+	-fx-border-color: #e8b04b;
+	-fx-text-fill: #14161a;
+	-fx-font-weight: bold;
+}
+
+.danger-button {
+	-fx-background-color: #c0392b;
+	-fx-border-color: #e04b3a;
+	-fx-text-fill: #ffffff;
+	-fx-font-weight: bold;
+	-fx-padding: 7 20;
+}
+
+.danger-button:hover {
+	-fx-background-color: #d14434;
+}
+
+.danger-button:pressed {
+	-fx-background-color: #a52f23;
+}
+
+/* ---------- Accounts sidebar ---------- */
+
+.sidebar {
+	-fx-background-color: #1d2026;
+	-fx-border-color: #2a2e36;
+	-fx-border-width: 0 1 0 0;
+}
+
+.sidebar-header {
+	-fx-text-fill: #9aa1ad;
+	-fx-font-size: 12px;
+	-fx-font-weight: bold;
+	-fx-padding: 14 14 8 14;
+}
+
+.account-list {
+	-fx-background-color: transparent;
+	-fx-control-inner-background: transparent;
+	-fx-background-insets: 0;
+	-fx-padding: 0 8 8 8;
+}
+
+.account-list .virtual-flow,
+.account-list .virtual-flow .clipped-container,
+.account-list .virtual-flow .clipped-container .sheet {
+	-fx-background-color: transparent;
+}
+
+.account-list .list-cell {
+	-fx-background-color: transparent;
+	-fx-text-fill: #e6e8ec;
+	-fx-padding: 8 6;
+	-fx-background-radius: 6;
+}
+
+.account-list .list-cell:filled:hover {
+	-fx-background-color: #262b33;
+}
+
+.account-list .list-cell:filled:selected {
+	-fx-background-color: #2f3540;
+}
+
+.account-cell {
+	-fx-background-color: transparent;
+}
+
+.account-row {
+	-fx-alignment: center-left;
+}
+
+.account-row .label {
+	-fx-text-fill: #e6e8ec;
+}
+
+.account-row .check-box .box {
+	-fx-background-color: #14161a;
+	-fx-border-color: #4a505c;
+	-fx-border-radius: 4;
+	-fx-background-radius: 4;
+}
+
+.account-row .check-box:selected .box {
+	-fx-background-color: #e8b04b;
+	-fx-border-color: #e8b04b;
+}
+
+.account-row .check-box:selected .mark {
+	-fx-background-color: #14161a;
+}
+
+/* ---------- Workspace and tiles ---------- */
+
+.workspace {
+	-fx-background: #14161a;
+	-fx-background-color: #14161a;
+}
+
+.workspace > .viewport {
+	-fx-background-color: #14161a;
+}
+
+.tile-pane {
+	-fx-background-color: #14161a;
+}
+
+.tile {
+	-fx-background-color: #1d2026;
+	-fx-background-radius: 10;
+	-fx-border-color: #2a2e36;
+	-fx-border-radius: 10;
+	-fx-padding: 12;
+}
+
+.tile-title {
+	-fx-font-size: 14px;
+	-fx-font-weight: bold;
+	-fx-text-fill: #f2f4f7;
+}
+
+.tile-state {
+	-fx-font-size: 12px;
+	-fx-text-fill: #7d8592;
+}
+
+.mc-preview {
+	-fx-background-color: linear-gradient(to bottom right, #0b0d10, #171a20);
+	-fx-background-radius: 7;
+	-fx-border-color: #2a2e36;
+	-fx-border-radius: 7;
+}
+
+.preview-text {
+	-fx-text-fill: #6f7784;
+	-fx-font-size: 12px;
+}
+
+/* ---------- Status bar ---------- */
+
+.status-bar {
+	-fx-background-color: #1d2026;
+	-fx-padding: 7 14;
+	-fx-alignment: center-left;
+	-fx-border-color: #2a2e36;
+	-fx-border-width: 1 0 0 0;
+}
+
+.status-text {
+	-fx-text-fill: #cfd4dc;
+}
+
+.status-emergency {
+	-fx-text-fill: #ff4d4d;
+	-fx-font-weight: bold;
+}
+
+.status-meta {
+	-fx-text-fill: #6f7784;
+}

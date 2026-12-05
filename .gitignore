@@ -1,0 +1,14 @@
+.gradle/
+build/
+.build/
+out/
+run/
+.idea/
+*.iml
+*.log
+*.hprof
+hs_err_pid*
+data/
+*.db
+*.db-shm
+*.db-wal

@@ -1,0 +1,5 @@
+{
+	"key.category.eurolux.general": "EuRoLux MultiAccount",
+	"key.eurolux.status": "Переключить мост / показать статус подключения",
+	"text.eurolux.bridge_status": "Мост EuRoLux: %s (%s)"
+}

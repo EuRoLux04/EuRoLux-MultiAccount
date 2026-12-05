@@ -1,0 +1,56 @@
+plugins {
+	id 'net.fabricmc.fabric-loom-remap' version "${loom_version}"
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+	archivesName = 'eurolux-fabric-mod'
+}
+
+repositories {
+	// Inherited from root; kept explicit for standalone resolution.
+	mavenCentral()
+}
+
+dependencies {
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+	modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+	// Shared protocol/pipe code. Included so it is bundled into the mod jar.
+	implementation project(':core')
+	include project(':core')
+
+	// Core runtime dependencies (core declares them as api). Included for Loom/dev runtime.
+	implementation 'com.google.code.gson:gson:2.11.0'
+	include 'com.google.code.gson:gson:2.11.0'
+	implementation 'net.java.dev.jna:jna:5.17.0'
+	include 'net.java.dev.jna:jna:5.17.0'
+	implementation 'net.java.dev.jna:jna-platform:5.17.0'
+	include 'net.java.dev.jna:jna-platform:5.17.0'
+}
+
+processResources {
+	def modVersion = project.version
+	inputs.property 'version', modVersion
+
+	filesMatching('fabric.mod.json') {
+		expand(
+				'version': modVersion,
+				'loader_version': project.loader_version
+		)
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = project.java_release as int
+}
+
+java {
+	withSourcesJar()
+	sourceCompatibility = JavaVersion.VERSION_21
+	targetCompatibility = JavaVersion.VERSION_21
+}
