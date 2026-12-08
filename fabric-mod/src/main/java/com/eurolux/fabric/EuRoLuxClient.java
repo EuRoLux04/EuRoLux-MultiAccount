@@ -11,16 +11,21 @@ import com.eurolux.core.protocol.HelloAck;
 import com.eurolux.core.protocol.Message;
 import com.eurolux.core.protocol.MessageCodec;
 import com.eurolux.core.protocol.StopMessage;
-import com.google.gson.Gson;
-import com.google.gson.JsonParseException;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
@@ -36,14 +41,17 @@ public final class EuRoLuxClient {
 	private static final long BACKOFF_MIN_MS = 1_000L;
 	private static final long BACKOFF_MAX_MS = 30_000L;
 	private static final long SESSION_POLL_MS = 2_000L;
+	private static final long HEARTBEAT_INTERVAL_MS = 5_000L;
 
-	private final Gson gson = new Gson();
 	private final MessageCodec codec = new MessageCodec();
 	private final BlockingQueue<CommandMessage> pendingCommands = new LinkedBlockingQueue<>();
 	private final AtomicBoolean running = new AtomicBoolean(false);
+	private final AtomicBoolean connected = new AtomicBoolean(false);
+	private final AtomicBoolean acceptingCommands = new AtomicBoolean(false);
 	private final AtomicBoolean stopRequested = new AtomicBoolean(false);
 	private final AtomicReference<Transport> transportRef = new AtomicReference<>();
 	private final AtomicReference<String> status = new AtomicReference<>("idle");
+	private final AtomicInteger heartbeatTick = new AtomicInteger();
 	private final String modVersion;
 
 	private volatile Thread thread;
@@ -66,6 +74,8 @@ public final class EuRoLuxClient {
 	public void stop() {
 		running.set(false);
 		stopRequested.set(false);
+		connected.set(false);
+		acceptingCommands.set(false);
 		closeTransport();
 		Thread t = thread;
 		if (t != null) {
@@ -75,7 +85,7 @@ public final class EuRoLuxClient {
 
 	public boolean isConnected() {
 		Transport transport = transportRef.get();
-		return transport != null && transport.isOpen();
+		return connected.get() && transport != null && transport.isOpen();
 	}
 
 	public String status() {
@@ -86,12 +96,38 @@ public final class EuRoLuxClient {
 	 * Drains queued commands. Must be called on the Minecraft client thread.
 	 */
 	public void pollActions(MinecraftClient client) {
+		if (client == null) {
+			return;
+		}
 		CommandMessage command;
 		while ((command = pendingCommands.poll()) != null) {
 			EuRoLuxMod.applyCommand(client, command);
 		}
 		if (stopRequested.getAndSet(false)) {
+			pendingCommands.clear();
 			EuRoLuxMod.applyStop(client, "desktop stop", false);
+		}
+	}
+
+	/**
+	 * Sends a message to the desktop over the current connection. Safe to call from
+	 * any thread; writes are serialized on the transport output stream. Returns
+	 * {@code false} when there is no open connection or the write failed.
+	 */
+	public boolean send(Message message) {
+		if (message == null) {
+			return false;
+		}
+		Transport transport = transportRef.get();
+		if (transport == null || !transport.isOpen()) {
+			return false;
+		}
+		try {
+			send(transport, message);
+			return true;
+		} catch (IOException e) {
+			LOGGER.debug("[EuRoLux] Failed to send {}: {}", message.type(), safeMessage(e));
+			return false;
 		}
 	}
 
@@ -99,6 +135,7 @@ public final class EuRoLuxClient {
 		long backoffMs = BACKOFF_MIN_MS;
 		while (running.get()) {
 			Transport transport = null;
+			ScheduledExecutorService heartbeat = null;
 			try {
 				SessionInfo session = readSessionInfo();
 				if (session == null || !session.hasConnectionInfo()) {
@@ -110,7 +147,6 @@ public final class EuRoLuxClient {
 				status.set("connecting: " + session.pipeName());
 				transport = NamedPipeClient.connect(session.pipeName(), CONNECT_TIMEOUT);
 				transportRef.set(transport);
-				backoffMs = BACKOFF_MIN_MS;
 
 				Hello hello = new Hello(session.accountId(), ProcessHandle.current().pid(), session.nonce(), modVersion);
 				send(transport, hello);
@@ -120,9 +156,14 @@ public final class EuRoLuxClient {
 				if (!(first instanceof HelloAck ack)) {
 					throw new IOException("expected HELLO_ACK, got " + (first == null ? "EOF" : first.type()));
 				}
+
+				connected.set(true);
+				acceptingCommands.set(true);
+				backoffMs = BACKOFF_MIN_MS;
 				status.set("connected: " + ack.sessionId());
 				LOGGER.info("[EuRoLux] Connected (sessionId={}, heartbeat={}s)", ack.sessionId(), ack.heartbeatSeconds());
 
+				heartbeat = startHeartbeat(transport, ack.heartbeatSeconds());
 				readLoop(transport);
 			} catch (Exception e) {
 				if (!running.get()) {
@@ -132,10 +173,18 @@ public final class EuRoLuxClient {
 				LOGGER.warn("[EuRoLux] Bridge disconnected: {}", safeMessage(e));
 				LOGGER.debug("[EuRoLux] Disconnect detail", e);
 			} finally {
-				pendingCommands.clear();
-				stopRequested.set(true); // consumed on client thread to release inputs
-				closeTransport(transport);
-				transportRef.compareAndSet(transport, null);
+				connected.set(false);
+				acceptingCommands.set(false);
+				if (heartbeat != null) {
+					heartbeat.shutdownNow();
+				}
+				if (transport != null) {
+					pendingCommands.clear();
+					// Consumed on the client thread to release any held inputs.
+					stopRequested.set(true);
+					closeTransport(transport);
+					transportRef.compareAndSet(transport, null);
+				}
 			}
 
 			if (!running.get()) {
@@ -147,6 +196,28 @@ public final class EuRoLuxClient {
 		status.set("stopped");
 	}
 
+	private ScheduledExecutorService startHeartbeat(Transport transport, int heartbeatSeconds) {
+		long requestedMs = Math.max(1_000L, heartbeatSeconds * 1_000L);
+		long intervalMs = Math.min(HEARTBEAT_INTERVAL_MS, requestedMs);
+		ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(runnable -> {
+			Thread t = new Thread(runnable, "EuRoLux-Heartbeat");
+			t.setDaemon(true);
+			return t;
+		});
+		executor.scheduleAtFixedRate(() -> {
+			if (!connected.get() || !transport.isOpen()) {
+				return;
+			}
+			int tick = heartbeatTick.updateAndGet(value -> value == Integer.MAX_VALUE ? 0 : value + 1);
+			try {
+				send(transport, new HeartbeatMessage(System.currentTimeMillis(), tick));
+			} catch (IOException e) {
+				LOGGER.debug("[EuRoLux] Heartbeat send failed: {}", safeMessage(e));
+			}
+		}, intervalMs, intervalMs, TimeUnit.MILLISECONDS);
+		return executor;
+	}
+
 	private void readLoop(Transport transport) throws IOException {
 		while (running.get() && transport.isOpen()) {
 			Message message = readMessage(transport);
@@ -154,14 +225,21 @@ public final class EuRoLuxClient {
 				throw new IOException("pipe closed");
 			}
 			switch (message) {
-				case CommandMessage command -> pendingCommands.offer(command);
+				case CommandMessage command -> {
+					if (acceptingCommands.get()) {
+						pendingCommands.offer(command);
+					} else {
+						LOGGER.debug("[EuRoLux] Ignored command {} received while stopping", command.commandId());
+					}
+				}
 				case StopMessage stop -> {
 					LOGGER.info("[EuRoLux] STOP received (emergency={}, reason={})", stop.emergency(), stop.reason());
+					acceptingCommands.set(false);
 					stopRequested.set(true);
 					pendingCommands.clear();
 				}
 				case HeartbeatMessage heartbeat -> {
-					// Protocol keeps the channel alive in both directions; respond with a heartbeat.
+					// Protocol keeps the channel alive in both directions; respond in kind.
 					sendQuietly(transport, new HeartbeatMessage(System.currentTimeMillis(), heartbeat.tick()));
 				}
 				case HelloAck ignored -> LOGGER.warn("[EuRoLux] Unexpected HELLO_ACK after handshake");
@@ -180,8 +258,19 @@ public final class EuRoLuxClient {
 		}
 		try {
 			String json = Files.readString(path, StandardCharsets.UTF_8);
-			return gson.fromJson(json, SessionInfo.class);
-		} catch (IOException | JsonParseException e) {
+			JsonElement root = JsonParser.parseString(json);
+			if (root == null || !root.isJsonObject()) {
+				LOGGER.warn("[EuRoLux] Ignoring {}: expected a JSON object", path);
+				return null;
+			}
+			JsonObject object = root.getAsJsonObject();
+			return new SessionInfo(
+					firstString(object, "pipeName", "pipe"),
+					firstString(object, "accountId", "account"),
+					firstString(object, "nonce"),
+					firstLong(object, "pid")
+			);
+		} catch (IOException | RuntimeException e) {
 			LOGGER.warn("[EuRoLux] Failed to read {}: {}", path, safeMessage(e));
 			return null;
 		}
@@ -189,6 +278,38 @@ public final class EuRoLuxClient {
 
 	private Path sessionFile() {
 		return FabricLoader.getInstance().getGameDir().resolve(".eurolux").resolve("session.json");
+	}
+
+	private static String firstString(JsonObject object, String... names) {
+		for (String name : names) {
+			JsonElement element = object.get(name);
+			if (element == null || !element.isJsonPrimitive() || !element.getAsJsonPrimitive().isString()) {
+				continue;
+			}
+			String value = element.getAsString();
+			if (value != null && !value.isBlank()) {
+				return value.trim();
+			}
+		}
+		return null;
+	}
+
+	private static Long firstLong(JsonObject object, String... names) {
+		for (String name : names) {
+			JsonElement element = object.get(name);
+			if (element == null || !element.isJsonPrimitive() || !element.getAsJsonPrimitive().isNumber()) {
+				continue;
+			}
+			try {
+				long value = element.getAsLong();
+				if (value > 0L) {
+					return value;
+				}
+			} catch (NumberFormatException | UnsupportedOperationException ignored) {
+				// Ignore a malformed numeric field and try the next alias.
+			}
+		}
+		return null;
 	}
 
 	private void send(Transport transport, Message message) throws IOException {
@@ -215,7 +336,7 @@ public final class EuRoLuxClient {
 	}
 
 	private void closeTransport() {
-		closeTransport(transportRef.get());
+		closeTransport(transportRef.getAndSet(null));
 	}
 
 	private void closeTransport(Transport transport) {

@@ -3,6 +3,7 @@ package com.eurolux.desktop;
 import com.eurolux.desktop.ipc.IpcService;
 import com.eurolux.desktop.ui.AccountRow;
 import javafx.application.Application;
+import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
@@ -16,6 +17,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.TextField;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.Tooltip;
 import javafx.scene.layout.BorderPane;
@@ -27,6 +29,11 @@ import javafx.scene.layout.TilePane;
 import javafx.scene.layout.VBox;
 import javafx.scene.text.TextAlignment;
 import javafx.stage.Stage;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Root JavaFX window of the desktop application.
@@ -38,8 +45,11 @@ public final class EuRoLuxApp extends Application {
 	private static final String APP_TITLE = "EuRoLux MultiAccount";
 	private static final double MIN_WIDTH = 1100;
 	private static final double MIN_HEIGHT = 700;
+	private static final String DEFAULT_GAME_DIR =
+			"C:\\Users\\Алексей\\AppData\\Roaming\\.tlauncher\\game";
 
 	private final IpcService ipcService = new IpcService();
+	private final IpcService.StatusListener statusListener = this::onIpcStatus;
 	private final ObservableList<AccountRow> accounts = FXCollections.observableArrayList(
 			new AccountRow("account-1", "Аккаунт 1", false),
 			new AccountRow("account-2", "Аккаунт 2", false),
@@ -51,6 +61,8 @@ public final class EuRoLuxApp extends Application {
 	private final Label statusLabel = new Label("Готово");
 	private final Label ipcLabel = new Label("IPC: не подключено");
 	private final Label fpsLabel = new Label("0 fps");
+	private final TextField gameDirField = new TextField(DEFAULT_GAME_DIR);
+	private final Map<String, Label> tileStateLabels = new HashMap<>();
 
 	private Stage stage;
 
@@ -77,11 +89,13 @@ public final class EuRoLuxApp extends Application {
 		primaryStage.setScene(scene);
 		primaryStage.show();
 
+		ipcService.addStatusListener(statusListener);
 		updateAccountsHeader();
 	}
 
 	@Override
 	public void stop() {
+		ipcService.removeStatusListener(statusListener);
 		ipcService.stop();
 	}
 
@@ -90,16 +104,21 @@ public final class EuRoLuxApp extends Application {
 		Button startSelected = new Button("Запустить");
 		Button startAll = new Button("Запустить все");
 		ToggleButton broadcast = new ToggleButton("Broadcast");
-		Button stopButton = new Button("СТОП");
+		Button stopButton = new Button("СТОП ВСЕ");
 		stopButton.getStyleClass().add("danger-button");
 
 		addAccount.setTooltip(new Tooltip("Добавить новый аккаунт"));
 		broadcast.setTooltip(new Tooltip("Отправлять команды всем аккаунтам"));
 		stopButton.setTooltip(new Tooltip("Аварийная остановка всех аккаунтов"));
+		gameDirField.setPrefColumnCount(24);
+		gameDirField.setTooltip(new Tooltip(
+				"Каталог игры. Поддерживается {account} для отдельного каталога на аккаунт."));
+		Label gameDirLabel = new Label("Game dir:");
 
 		addAccount.setOnAction(event -> showNotImplemented("Добавление аккаунта"));
-		startSelected.setOnAction(event -> setStatus("Запуск выбранного аккаунта пока не реализован"));
-		startAll.setOnAction(event -> setStatus("Массовый запуск пока не реализован"));
+		startSelected.setOnAction(event -> startAccounts(
+				accounts.stream().filter(AccountRow::selected).toList()));
+		startAll.setOnAction(event -> startAccounts(List.copyOf(accounts)));
 		broadcast.setOnAction(event -> setStatus(broadcast.isSelected()
 				? "Broadcast включён — команды будут отправлены всем аккаунтам"
 				: "Broadcast выключен"));
@@ -108,7 +127,8 @@ public final class EuRoLuxApp extends Application {
 		Region spacer = new Region();
 		HBox.setHgrow(spacer, Priority.ALWAYS);
 
-		HBox toolbar = new HBox(8, addAccount, startSelected, startAll, broadcast, spacer, stopButton);
+		HBox toolbar = new HBox(8, addAccount, startSelected, startAll, broadcast,
+				gameDirLabel, gameDirField, spacer, stopButton);
 		toolbar.getStyleClass().add("toolbar");
 		toolbar.setAlignment(Pos.CENTER_LEFT);
 		return toolbar;
@@ -155,6 +175,7 @@ public final class EuRoLuxApp extends Application {
 		title.getStyleClass().add("tile-title");
 		Label state = new Label("не запущен");
 		state.getStyleClass().add("tile-state");
+		tileStateLabels.put(account.id(), state);
 
 		Region headerSpacer = new Region();
 		HBox.setHgrow(headerSpacer, Priority.ALWAYS);
@@ -202,12 +223,89 @@ public final class EuRoLuxApp extends Application {
 		statusLabel.setText(message);
 	}
 
+	private void startAccounts(List<AccountRow> rows) {
+		if (rows.isEmpty()) {
+			setStatus("Нет выбранных аккаунтов");
+			return;
+		}
+
+		int started = 0;
+		String failure = null;
+		for (AccountRow row : rows) {
+			Path gameDir = resolveGameDir(row.id());
+			if (gameDir == null) {
+				return;
+			}
+			try {
+				ipcService.startAccount(row.id(), gameDir);
+				started++;
+			} catch (Exception e) {
+				failure = row.displayName() + ": " + e.getMessage();
+			}
+		}
+
+		if (failure != null) {
+			setStatus("IPC: запущено " + started + ", ошибка — " + failure);
+		} else {
+			setStatus("IPC подготовлен для " + started + " аккаунт(ов)");
+		}
+	}
+
+	private Path resolveGameDir(String accountId) {
+		String template = gameDirField.getText();
+		if (template == null || template.isBlank()) {
+			setStatus("Укажите каталог игры");
+			return null;
+		}
+
+		String expanded = template.trim().replace("{account}", sanitize(accountId));
+		try {
+			return Path.of(expanded);
+		} catch (InvalidPathException e) {
+			setStatus("Некорректный путь: " + e.getMessage());
+			return null;
+		}
+	}
+
+	private void onIpcStatus(String accountId, String status) {
+		Platform.runLater(() -> {
+			Label state = tileStateLabels.get(accountId);
+			if (state != null) {
+				state.setText(status);
+			}
+			long active = accounts.stream()
+					.filter(account -> ipcService.isAccountStarted(account.id()))
+					.count();
+			ipcLabel.setText("IPC: " + active + " сессий");
+		});
+	}
+
+	private static String sanitize(String value) {
+		if (value == null || value.isBlank()) {
+			return "account";
+		}
+		return value.replaceAll("[^A-Za-z0-9._-]", "_");
+	}
+
 	private void triggerEmergencyStop() {
-		ipcService.stop();
-		statusLabel.setText("EMERGENCY STOP");
+		statusLabel.setText("EMERGENCY STOP...");
 		if (!statusLabel.getStyleClass().contains("status-emergency")) {
 			statusLabel.getStyleClass().add("status-emergency");
 		}
+
+		Thread worker = new Thread(() -> {
+			int sent = ipcService.sendStopToAll(true, "desktop emergency stop");
+			ipcService.stopAll();
+			Platform.runLater(() -> {
+				statusLabel.setText("EMERGENCY STOP (stop отправлен: " + sent + ")");
+				ipcLabel.setText("IPC: 0 сессий");
+				if (!statusLabel.getStyleClass().contains("status-emergency")) {
+					statusLabel.getStyleClass().add("status-emergency");
+				}
+			});
+		}, "eurolux-emergency-stop");
+		worker.setDaemon(true);
+		worker.start();
 	}
 
 	private void showNotImplemented(String action) {

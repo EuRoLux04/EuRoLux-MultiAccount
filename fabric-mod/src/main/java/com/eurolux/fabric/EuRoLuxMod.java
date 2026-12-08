@@ -53,6 +53,34 @@ public final class EuRoLuxMod implements ClientModInitializer {
 	}
 
 	private static void onClientTick(MinecraftClient client) {
+		if (client == null) {
+			return;
+		}
+
+		try {
+			handleStatusKey(client);
+		} catch (Throwable t) {
+			// A keybinding/chat failure must never break the tick loop.
+			LOGGER.error("[EuRoLux] Error while handling status key", t);
+		}
+
+		EuRoLuxClient active = bridgeClient;
+		if (active == null) {
+			return;
+		}
+		try {
+			// pollActions drains commands and applies them on this (client) thread.
+			// When the bridge is toggled off applyCommand() discards them, so stale
+			// actions cannot fire when it is enabled again.
+			active.pollActions(client);
+		} catch (Throwable t) {
+			// A bad command must not crash the client tick loop.
+			LOGGER.error("[EuRoLux] Error while applying bridge actions", t);
+			INPUT_BRIDGE.releaseAll(client);
+		}
+	}
+
+	private static void handleStatusKey(MinecraftClient client) {
 		while (statusKey != null && statusKey.wasPressed()) {
 			bridgeEnabled = !bridgeEnabled;
 			EuRoLuxClient active = bridgeClient;
@@ -67,18 +95,6 @@ public final class EuRoLuxMod implements ClientModInitializer {
 				);
 			}
 			LOGGER.info("[EuRoLux] Bridge {} (status={})", bridgeEnabled ? "enabled" : "disabled", status);
-		}
-
-		EuRoLuxClient active = bridgeClient;
-		if (!bridgeEnabled || active == null) {
-			return;
-		}
-		try {
-			active.pollActions(client);
-		} catch (Throwable t) {
-			// A bad command must not crash the client tick loop.
-			LOGGER.error("[EuRoLux] Error while applying bridge actions", t);
-			INPUT_BRIDGE.releaseAll(client);
 		}
 	}
 

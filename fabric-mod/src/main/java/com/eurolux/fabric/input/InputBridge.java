@@ -9,6 +9,7 @@ import com.eurolux.core.protocol.action.StopAction;
 import com.eurolux.core.protocol.action.UseAction;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.GameOptions;
+import net.minecraft.client.option.KeyBinding;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -19,9 +20,19 @@ import org.slf4j.LoggerFactory;
  */
 public final class InputBridge {
 	private static final Logger LOGGER = LoggerFactory.getLogger("EuRoLux");
+	private static final long STUB_LOG_INTERVAL_MS = 5_000L;
+
+	private long lastAttackLogAt;
+	private long lastUseLogAt;
 
 	public void apply(CommandMessage command, MinecraftClient client) {
 		if (command == null || client == null) {
+			return;
+		}
+		// Never hold keys when there is no player; otherwise a command that arrives
+		// during a screen/world transition could leave movement pressed afterwards.
+		if (client.player == null) {
+			releaseAll(client);
 			return;
 		}
 		for (Action action : command.actions()) {
@@ -38,13 +49,13 @@ public final class InputBridge {
 			return;
 		}
 		// Release continuous movement inputs. Attack/use are edge-triggered and not held here.
-		options.forwardKey.setPressed(false);
-		options.backKey.setPressed(false);
-		options.leftKey.setPressed(false);
-		options.rightKey.setPressed(false);
-		options.jumpKey.setPressed(false);
-		options.sneakKey.setPressed(false);
-		options.sprintKey.setPressed(false);
+		setPressed(options.forwardKey, false);
+		setPressed(options.backKey, false);
+		setPressed(options.leftKey, false);
+		setPressed(options.rightKey, false);
+		setPressed(options.jumpKey, false);
+		setPressed(options.sneakKey, false);
+		setPressed(options.sprintKey, false);
 	}
 
 	private void applyAction(Action action, MinecraftClient client) {
@@ -67,36 +78,53 @@ public final class InputBridge {
 		}
 		// Protocol values are normalized [-1, 1]. Desktop is responsible for choosing values;
 		// the mod maps them to the vanilla key-pressed state for safety/predictability.
-		options.forwardKey.setPressed(move.forward() > 0.01);
-		options.backKey.setPressed(move.forward() < -0.01);
-		options.leftKey.setPressed(move.strafe() > 0.01);
-		options.rightKey.setPressed(move.strafe() < -0.01);
-		options.jumpKey.setPressed(move.jump());
-		options.sneakKey.setPressed(move.sneak());
-		options.sprintKey.setPressed(move.sprint());
+		setPressed(options.forwardKey, move.forward() > 0.01);
+		setPressed(options.backKey, move.forward() < -0.01);
+		setPressed(options.leftKey, move.strafe() > 0.01);
+		setPressed(options.rightKey, move.strafe() < -0.01);
+		setPressed(options.jumpKey, move.jump());
+		setPressed(options.sneakKey, move.sneak());
+		setPressed(options.sprintKey, move.sprint());
 	}
 
 	private void applyLook(LookAction look, MinecraftClient client) {
-		if (client.player == null) {
+		var player = client.player;
+		if (player == null) {
 			return;
 		}
 		// Small deltas; applied on client thread. Clamping pitch avoids invalid camera state.
-		float newYaw = client.player.getYaw() + (float) look.dyaw();
-		float newPitch = clampPitch(client.player.getPitch() + (float) look.dpitch());
-		client.player.setYaw(newYaw);
-		client.player.setPitch(newPitch);
+		float newYaw = player.getYaw() + (float) look.dyaw();
+		float newPitch = clampPitch(player.getPitch() + (float) look.dpitch());
+		player.setYaw(newYaw);
+		player.setPitch(newPitch);
 	}
 
 	private void applyAttack(AttackAction attack, MinecraftClient client) {
-		// Edge-triggered action: desktop/mod contract should execute one attack per command.
-		// Stubbed for safety until the full click/interaction path is wired and tested.
-		LOGGER.debug("[EuRoLux] ATTACK action received (stub, no-op): playerPresent={}", client.player != null);
+		// TODO: Wire one edge-triggered attack to the interaction manager once the
+		// attack/cooldown path has been implemented and tested. Intentionally a no-op
+		// so a protocol command can never cause an unintended hit.
+		long now = System.currentTimeMillis();
+		if (now - lastAttackLogAt >= STUB_LOG_INTERVAL_MS) {
+			lastAttackLogAt = now;
+			LOGGER.debug("[EuRoLux] ATTACK action received (stub, no-op): playerPresent={}", client.player != null);
+		}
 	}
 
 	private void applyUse(UseAction use, MinecraftClient client) {
-		// Edge-triggered action: desktop/mod contract should execute one use per command.
-		// Stubbed for safety until the full click/interaction path is wired and tested.
-		LOGGER.debug("[EuRoLux] USE action received (stub, no-op): playerPresent={}", client.player != null);
+		// TODO: Wire one edge-triggered use to the interaction manager once the
+		// item-use path has been implemented and tested. Intentionally a no-op so a
+		// protocol command can never cause an unintended interaction.
+		long now = System.currentTimeMillis();
+		if (now - lastUseLogAt >= STUB_LOG_INTERVAL_MS) {
+			lastUseLogAt = now;
+			LOGGER.debug("[EuRoLux] USE action received (stub, no-op): playerPresent={}", client.player != null);
+		}
+	}
+
+	private static void setPressed(KeyBinding key, boolean pressed) {
+		if (key != null) {
+			key.setPressed(pressed);
+		}
 	}
 
 	private static float clampPitch(float pitch) {
