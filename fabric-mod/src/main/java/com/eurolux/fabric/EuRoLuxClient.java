@@ -5,11 +5,14 @@ import com.eurolux.core.pipe.Transport;
 import com.eurolux.core.pipe.win.NamedPipeClient;
 import com.eurolux.core.protocol.CommandAck;
 import com.eurolux.core.protocol.CommandMessage;
+import com.eurolux.core.protocol.ErrorMessage;
 import com.eurolux.core.protocol.HeartbeatMessage;
 import com.eurolux.core.protocol.Hello;
 import com.eurolux.core.protocol.HelloAck;
 import com.eurolux.core.protocol.Message;
 import com.eurolux.core.protocol.MessageCodec;
+import com.eurolux.core.protocol.PlayerState;
+import com.eurolux.core.protocol.StateMessage;
 import com.eurolux.core.protocol.StopMessage;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -19,6 +22,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -42,9 +47,13 @@ public final class EuRoLuxClient {
 	private static final long BACKOFF_MAX_MS = 30_000L;
 	private static final long SESSION_POLL_MS = 2_000L;
 	private static final long HEARTBEAT_INTERVAL_MS = 5_000L;
+	private static final long STATE_INTERVAL_MS = 1_000L;
+	private static final int MAX_COMMANDS_PER_SECOND = 20;
+	private static final int MAX_PENDING_COMMANDS = 64;
 
 	private final MessageCodec codec = new MessageCodec();
 	private final BlockingQueue<CommandMessage> pendingCommands = new LinkedBlockingQueue<>();
+	private final Deque<Long> commandTimestamps = new ArrayDeque<>();
 	private final AtomicBoolean running = new AtomicBoolean(false);
 	private final AtomicBoolean connected = new AtomicBoolean(false);
 	private final AtomicBoolean acceptingCommands = new AtomicBoolean(false);
@@ -55,6 +64,8 @@ public final class EuRoLuxClient {
 	private final String modVersion;
 
 	private volatile Thread thread;
+	private volatile long lastStateAt;
+	private volatile boolean stateLogged;
 
 	public EuRoLuxClient(String modVersion) {
 		this.modVersion = modVersion == null || modVersion.isBlank() ? "unknown" : modVersion;
@@ -101,11 +112,59 @@ public final class EuRoLuxClient {
 		}
 		CommandMessage command;
 		while ((command = pendingCommands.poll()) != null) {
-			EuRoLuxMod.applyCommand(client, command);
+			boolean applied = EuRoLuxMod.applyCommand(client, command);
+			send(new CommandAck(
+					command.commandId(),
+					applied,
+					applied ? command.actions().size() : 0,
+					applied ? "" : "bridge disabled or no player"
+			));
 		}
 		if (stopRequested.getAndSet(false)) {
 			pendingCommands.clear();
 			EuRoLuxMod.applyStop(client, "desktop stop", false);
+		}
+	}
+
+	/**
+	 * Publishes a lightweight state snapshot once per second while connected.
+	 * Must be called on the Minecraft client thread.
+	 */
+	public void publishState(MinecraftClient client) {
+		if (client == null || !connected.get()) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		if (now - lastStateAt < STATE_INTERVAL_MS) {
+			return;
+		}
+		lastStateAt = now;
+
+		long tick = client.world == null ? 0L : Math.max(0L, client.world.getTime());
+		double yaw = client.player == null ? 0.0 : client.player.getYaw();
+		double pitch = client.player == null ? 0.0 : client.player.getPitch();
+		float health = client.player == null ? 0.0f : Math.max(0.0f, client.player.getHealth());
+
+		String server = "";
+		var entry = client.getCurrentServerEntry();
+		if (entry != null && entry.address != null) {
+			server = entry.address;
+		}
+
+		String screen = client.currentScreen == null
+				? "in_game"
+				: client.currentScreen.getClass().getSimpleName();
+		int fps = Math.max(0, client.getCurrentFps());
+
+		try {
+			StateMessage state = new StateMessage(tick, new PlayerState(yaw, pitch, health, server), screen, fps);
+			boolean sent = send(state);
+			if (!stateLogged) {
+				stateLogged = true;
+				LOGGER.info("[EuRoLux] Publishing state (screen={}, fps={}, sent={})", screen, fps, sent);
+			}
+		} catch (RuntimeException e) {
+			LOGGER.warn("[EuRoLux] Skipped invalid state snapshot: {}", safeMessage(e));
 		}
 	}
 
@@ -159,6 +218,8 @@ public final class EuRoLuxClient {
 
 				connected.set(true);
 				acceptingCommands.set(true);
+				lastStateAt = 0L;
+				stateLogged = false;
 				backoffMs = BACKOFF_MIN_MS;
 				status.set("connected: " + ack.sessionId());
 				LOGGER.info("[EuRoLux] Connected (sessionId={}, heartbeat={}s)", ack.sessionId(), ack.heartbeatSeconds());
@@ -196,6 +257,20 @@ public final class EuRoLuxClient {
 		status.set("stopped");
 	}
 
+	private boolean allowCommand(long nowMillis) {
+		synchronized (commandTimestamps) {
+			while (!commandTimestamps.isEmpty()
+					&& nowMillis - commandTimestamps.peekFirst() >= 1_000L) {
+				commandTimestamps.pollFirst();
+			}
+			if (commandTimestamps.size() >= MAX_COMMANDS_PER_SECOND) {
+				return false;
+			}
+			commandTimestamps.addLast(nowMillis);
+			return true;
+		}
+	}
+
 	private ScheduledExecutorService startHeartbeat(Transport transport, int heartbeatSeconds) {
 		long requestedMs = Math.max(1_000L, heartbeatSeconds * 1_000L);
 		long intervalMs = Math.min(HEARTBEAT_INTERVAL_MS, requestedMs);
@@ -226,11 +301,21 @@ public final class EuRoLuxClient {
 			}
 			switch (message) {
 				case CommandMessage command -> {
-					if (acceptingCommands.get()) {
-						pendingCommands.offer(command);
-					} else {
-						LOGGER.debug("[EuRoLux] Ignored command {} received while stopping", command.commandId());
+					if (!acceptingCommands.get()) {
+						sendQuietly(transport, new CommandAck(command.commandId(), false, 0, "stopping"));
+						continue;
 					}
+					if (!allowCommand(System.currentTimeMillis())) {
+						sendQuietly(transport, new ErrorMessage(
+								ErrorMessage.ErrorCode.RATE_LIMITED, "command rate exceeded"));
+						continue;
+					}
+					if (pendingCommands.size() >= MAX_PENDING_COMMANDS) {
+						sendQuietly(transport, new ErrorMessage(
+								ErrorMessage.ErrorCode.RATE_LIMITED, "command queue full"));
+						continue;
+					}
+					pendingCommands.offer(command);
 				}
 				case StopMessage stop -> {
 					LOGGER.info("[EuRoLux] STOP received (emergency={}, reason={})", stop.emergency(), stop.reason());

@@ -5,9 +5,9 @@
 позволяет вести их как один «мультиаккаунт»: несколько клиентов с разных аккаунтов, режимы
 Independent / Broadcast / Hybrid, единый UI управления.
 
-Проект находится в стадии разработки **этапа 0–2**: каркас Gradle-модулей, протокол IPC,
-транспорт Windows named pipe. Протокол, framing и named pipe уже реализованы в `core` и покрыты
-тестами; desktop и fabric-mod пока в виде каркаса. Полноценный продукт ещё не готов.
+Проект находится в стадии разработки **этапов 0–5**: протокол IPC, транспорт Windows named pipe,
+рабочий лаунчер и вертикальный срез «запуск клиента → подключение мода → state/fps → остановка».
+OAuth/DPAPI, broadcast и нативный тайлинг ещё впереди. Полноценный продукт пока не готов.
 
 ## Что входит в архитектуру
 
@@ -22,17 +22,17 @@ Independent / Broadcast / Hybrid, единый UI управления.
 
 | Этап | Содержание | Статус |
 | --- | --- | --- |
-| 0 | Проверка версий Minecraft/Fabric + PoC named pipe между двумя Java-процессами | **Код/тесты PoC готовы локально**: протокол, frame codec и Win32 named pipe реализованы, `:core:test` зелёный; round-trip desktop↔mod ещё не подтверждён |
-| 1 | Каркас Gradle-модулей core/desktop/fabric-mod, Java 21, JavaFX, Loom, JUnit, CI | **Каркас есть**: desktop — JavaFX-scaffold, fabric-mod — scaffold мода; полный `check` пока не зелёный |
-| 2 | Протокол IPC (сообщения, framing, действия) + unit/integration тесты | **Реализован в `core`** (unit-тесты зелёные); runtime-склейка desktop/mod — в процессе |
-| 3 | OAuth (MSA → Xbox Live → XSTS → Minecraft Services) + refresh token в DPAPI | Не начат |
-| 4 | Лаунчер: version manifest, Fabric profile, SHA1, gameDir на аккаунт | Не начат |
-| 5 | Запуск клиентов, IPC сессии, state/fps | **В процессе** (только каркас): desktop — `IpcService`-заготовка; fabric-mod читает `session.json` и подключается к pipe, e2e не проверен |
-| 6 | Семантические команды, broadcast, rate limit | Не начат |
-| 7 | UI MultiView, broadcast control, emergency stop | Не начат |
-| 8 | «Один экран»: нативный тайлинг окон / WGC / fallback | Не начат (решать позже) |
+| 0 | Проверка версий Minecraft/Fabric + PoC named pipe между двумя Java-процессами | **Готово локально**: протокол, frame codec и Win32 named pipe реализованы; round-trip desktop↔mod покрыт интеграционным тестом `IpcServiceTest` |
+| 1 | Каркас Gradle-модулей core/desktop/fabric-mod, Java 21, JavaFX, Loom, JUnit, CI | **Готово**: полный `.\gradlew.bat check` зелёный на JDK 25 |
+| 2 | Протокол IPC (сообщения, framing, действия) + unit/integration тесты | **Готово**: модель, codec и runtime-обработка сообщений в desktop и mod |
+| 3 | OAuth (MSA → Xbox Live → XSTS → Minecraft Services) + refresh token в DPAPI | Не начат (нужен Azure public client ID) |
+| 4 | Лаунчер: version manifest, Fabric profile, SHA1, gameDir на аккаунт | **Готово для локальной установки**: Maven-библиотеки, rules, нативы, аргументы, per-account instance; SHA1-проверки и докачка — позже |
+| 5 | Запуск клиентов, IPC сессии, state/fps | **Готово**: запуск Java 21-клиента, pipe-сервер на аккаунт, State 1 Гц, PID/fps в UI |
+| 6 | Семантические команды, broadcast, rate limit | **Частично**: move/look/attack/use/stop, edge-trigger attack/use, rate limit 20 cmd/s, `CommandAck`; broadcast-UI — заглушка |
+| 7 | UI MultiView, broadcast control, emergency stop | **Частично**: аккаунты из стора, тайлы, запуск/остановка, emergency stop; broadcast-команд пока нет |
+| 8 | «Один экран»: нативный тайлинг окон / WGC / fallback | Не начат (MVP — нативный тайлинг) |
 | 9 | Профили Performance / Balanced / Quality | Не начат |
-| 10 | Тесты E2E, performance/soak, CI на Windows | В процессе (пока только unit-тесты `core`/`desktop`) |
+| 10 | Тесты E2E, performance/soak, CI на Windows | **В процессе**: unit/интеграционные тесты зелёные, живой запуск клиента — opt-in smoke |
 | 11 | Поставка (личная сборка / установщик) | Не начат |
 
 ## Требования
@@ -57,23 +57,39 @@ CI: `.github/workflows/ci.yml` — Windows runner, JDK 25, `./gradlew check`.
 # JDK 25, используемый локально на машине мейнтейнера (путь может отличаться)
 $env:JAVA_HOME="$env:TEMP\jdk25\out\jdk-25.0.5.1+2"
 
-# протокол, framing и Win32 named pipe (транспорт)
-.\gradlew.bat :core:test --console=plain --no-daemon
+# всё: core + desktop + fabric-mod
+.\gradlew.bat check --console=plain --no-daemon
 
-# JavaFX-каркас desktop
-.\gradlew.bat :desktop:test --console=plain --no-daemon
+# живой E2E: запускает реальный клиент, ждёт подключения мода и state
+.\gradlew.bat :fabric-mod:build :desktop:test `
+  --tests "com.eurolux.desktop.LiveClientSmokeTest" `
+  "-Deurolux.live=true" `
+  "-Deurolux.java=C:\Program Files\Java\jdk-21.0.10"
 ```
 
-`:core:test` — зелёный. Полный `.\gradlew.bat check` (включая сборку мода и CI-набор) пока
-не является зелёной проверкой: fabric-mod находится в стадии scaffold.
+`.\gradlew.bat check` — зелёный локально. `LiveClientSmokeTest` по умолчанию пропускается:
+он открывает окно Minecraft и требует полную локальную установку Fabric.
+
+### Настройки лаунчера
+
+При первом запуске desktop создаёт `%APPDATA%\EuRoLux\config.json` и автоматически находит
+ближайшую полную установку Fabric (TLauncher или `.minecraft`), jar мода и Java. Аккаунты
+хранятся в `%APPDATA%\EuRoLux\accounts.json`, каждый клиент получает изолированный каталог
+`%APPDATA%\EuRoLux\instances\<accountId>` (свои `mods`, `options.txt`, `.eurolux/session.json`).
+Пароли и токены не сохраняются: сейчас поддерживаются offline-профили и импорт plain-аккаунтов
+из TLauncher.
 
 ## Структура
 
 ```
 core/        com.eurolux.core.protocol.*  — модель сообщений и codec
             com.eurolux.core.pipe.*      — Transport, FrameCodec, win/* (JNA named pipe)
-desktop/    com.eurolux.desktop.*        — JavaFX UI, IpcService
-fabric-mod/ com.eurolux.fabric.*        — клиентский мод
+desktop/    com.eurolux.desktop.account  — AccountProfile, AccountStore
+            com.eurolux.desktop.launch   — LauncherConfig, VersionResolver, ClientLauncher
+            com.eurolux.desktop.ipc      — IpcService (pipe-сервер на аккаунт)
+            com.eurolux.desktop.session  — session.json + nonce
+            com.eurolux.desktop.ui       — AccountRow
+fabric-mod/ com.eurolux.fabric.*        — клиентский мод (pipe client, InputBridge, state)
 docs/       архитектура, протокол, ADR, roadmap, security, glossary
 scripts/    build.ps1, check-env.ps1
 ```

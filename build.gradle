@@ -29,6 +29,10 @@ subprojects {
 
 	tasks.withType(Test).configureEach {
 		useJUnitPlatform()
+		// Forward opt-in flags such as -Deurolux.live=true to the test JVM.
+		System.getProperties().stringPropertyNames()
+				.findAll { it.startsWith('eurolux.') }
+				.each { systemProperty it, System.getProperty(it) }
 	}
 
 	tasks.withType(Javadoc).configureEach {

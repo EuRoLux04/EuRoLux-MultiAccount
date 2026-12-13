@@ -10,8 +10,6 @@ import com.eurolux.core.protocol.action.UseAction;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.GameOptions;
 import net.minecraft.client.option.KeyBinding;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Applies semantic protocol actions to the local Minecraft client.
@@ -19,11 +17,14 @@ import org.slf4j.LoggerFactory;
  * <p>All methods must be called on the Minecraft client thread.
  */
 public final class InputBridge {
-	private static final Logger LOGGER = LoggerFactory.getLogger("EuRoLux");
-	private static final long STUB_LOG_INTERVAL_MS = 5_000L;
+	/**
+	 * Number of client ticks a simulated mouse button stays pressed. One tick is
+	 * enough for vanilla input handling to register exactly one click.
+	 */
+	private static final int PULSE_TICKS = 1;
 
-	private long lastAttackLogAt;
-	private long lastUseLogAt;
+	private int attackPulseTicks;
+	private int usePulseTicks;
 
 	public void apply(CommandMessage command, MinecraftClient client) {
 		if (command == null || client == null) {
@@ -40,7 +41,28 @@ public final class InputBridge {
 		}
 	}
 
+	/**
+	 * Releases one-tick attack/use pulses. Must be called on the client thread once
+	 * per tick, after commands have been applied.
+	 */
+	public void tick(MinecraftClient client) {
+		if (attackPulseTicks > 0) {
+			attackPulseTicks--;
+			if (attackPulseTicks == 0 && client != null && client.options != null) {
+				setPressed(client.options.attackKey, false);
+			}
+		}
+		if (usePulseTicks > 0) {
+			usePulseTicks--;
+			if (usePulseTicks == 0 && client != null && client.options != null) {
+				setPressed(client.options.useKey, false);
+			}
+		}
+	}
+
 	public void releaseAll(MinecraftClient client) {
+		attackPulseTicks = 0;
+		usePulseTicks = 0;
 		if (client == null) {
 			return;
 		}
@@ -48,7 +70,7 @@ public final class InputBridge {
 		if (options == null) {
 			return;
 		}
-		// Release continuous movement inputs. Attack/use are edge-triggered and not held here.
+		// Release continuous movement inputs and any pending click pulse.
 		setPressed(options.forwardKey, false);
 		setPressed(options.backKey, false);
 		setPressed(options.leftKey, false);
@@ -56,6 +78,8 @@ public final class InputBridge {
 		setPressed(options.jumpKey, false);
 		setPressed(options.sneakKey, false);
 		setPressed(options.sprintKey, false);
+		setPressed(options.attackKey, false);
+		setPressed(options.useKey, false);
 	}
 
 	private void applyAction(Action action, MinecraftClient client) {
@@ -100,25 +124,28 @@ public final class InputBridge {
 	}
 
 	private void applyAttack(AttackAction attack, MinecraftClient client) {
-		// TODO: Wire one edge-triggered attack to the interaction manager once the
-		// attack/cooldown path has been implemented and tested. Intentionally a no-op
-		// so a protocol command can never cause an unintended hit.
-		long now = System.currentTimeMillis();
-		if (now - lastAttackLogAt >= STUB_LOG_INTERVAL_MS) {
-			lastAttackLogAt = now;
-			LOGGER.debug("[EuRoLux] ATTACK action received (stub, no-op): playerPresent={}", client.player != null);
+		GameOptions options = client.options;
+		if (options == null || client.player == null || client.currentScreen != null) {
+			return;
 		}
+		// Edge-trigger: a second ATTACK before the pulse is consumed is ignored.
+		if (attackPulseTicks > 0) {
+			return;
+		}
+		setPressed(options.attackKey, true);
+		attackPulseTicks = PULSE_TICKS;
 	}
 
 	private void applyUse(UseAction use, MinecraftClient client) {
-		// TODO: Wire one edge-triggered use to the interaction manager once the
-		// item-use path has been implemented and tested. Intentionally a no-op so a
-		// protocol command can never cause an unintended interaction.
-		long now = System.currentTimeMillis();
-		if (now - lastUseLogAt >= STUB_LOG_INTERVAL_MS) {
-			lastUseLogAt = now;
-			LOGGER.debug("[EuRoLux] USE action received (stub, no-op): playerPresent={}", client.player != null);
+		GameOptions options = client.options;
+		if (options == null || client.player == null || client.currentScreen != null) {
+			return;
 		}
+		if (usePulseTicks > 0) {
+			return;
+		}
+		setPressed(options.useKey, true);
+		usePulseTicks = PULSE_TICKS;
 	}
 
 	private static void setPressed(KeyBinding key, boolean pressed) {

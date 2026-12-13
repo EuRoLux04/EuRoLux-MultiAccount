@@ -69,10 +69,12 @@ public final class EuRoLuxMod implements ClientModInitializer {
 			return;
 		}
 		try {
-			// pollActions drains commands and applies them on this (client) thread.
-			// When the bridge is toggled off applyCommand() discards them, so stale
+			// Release one-tick click pulses, apply queued commands, then publish state.
+			// When the bridge is toggled off applyCommand() discards commands, so stale
 			// actions cannot fire when it is enabled again.
+			INPUT_BRIDGE.tick(client);
 			active.pollActions(client);
+			active.publishState(client);
 		} catch (Throwable t) {
 			// A bad command must not crash the client tick loop.
 			LOGGER.error("[EuRoLux] Error while applying bridge actions", t);
@@ -98,11 +100,12 @@ public final class EuRoLuxMod implements ClientModInitializer {
 		}
 	}
 
-	static void applyCommand(MinecraftClient client, com.eurolux.core.protocol.CommandMessage command) {
-		if (!bridgeEnabled || command == null) {
-			return;
+	static boolean applyCommand(MinecraftClient client, com.eurolux.core.protocol.CommandMessage command) {
+		if (!bridgeEnabled || command == null || client == null || client.player == null) {
+			return false;
 		}
 		INPUT_BRIDGE.apply(command, client);
+		return true;
 	}
 
 	static void applyStop(MinecraftClient client, String reason, boolean emergency) {

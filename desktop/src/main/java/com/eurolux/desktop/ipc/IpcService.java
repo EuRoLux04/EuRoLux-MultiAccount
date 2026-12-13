@@ -4,6 +4,7 @@ import com.eurolux.core.pipe.FrameCodec;
 import com.eurolux.core.pipe.Transport;
 import com.eurolux.core.pipe.win.NamedPipeClient;
 import com.eurolux.core.pipe.win.NamedPipeServer;
+import com.eurolux.core.protocol.CommandMessage;
 import com.eurolux.core.protocol.ErrorMessage;
 import com.eurolux.core.protocol.HeartbeatMessage;
 import com.eurolux.core.protocol.Hello;
@@ -52,6 +53,12 @@ public final class IpcService {
 		void onStatusChanged(String accountId, String status);
 	}
 
+	/** Receives the latest {@link StateMessage} reported by one connected client. */
+	@FunctionalInterface
+	public interface StateListener {
+		void onState(String accountId, StateMessage state);
+	}
+
 	public static final int HEARTBEAT_SECONDS = 15;
 
 	private static final int POLL_INTERVAL_MILLIS = 25;
@@ -68,6 +75,7 @@ public final class IpcService {
 	private final SessionStore sessionStore;
 	private final Map<String, AccountSession> sessions = new ConcurrentHashMap<>();
 	private final CopyOnWriteArrayList<StatusListener> listeners = new CopyOnWriteArrayList<>();
+	private final CopyOnWriteArrayList<StateListener> stateListeners = new CopyOnWriteArrayList<>();
 	private volatile boolean running;
 
 	public IpcService() {
@@ -159,6 +167,37 @@ public final class IpcService {
 	// ------------------------------------------------------------------
 
 	/**
+	 * Sends a semantic command to one connected client.
+	 *
+	 * @return {@code true} when the command was written to the pipe
+	 */
+	public boolean sendCommand(String accountId, CommandMessage command) {
+		if (accountId == null || command == null) {
+			return false;
+		}
+		AccountSession session = sessions.get(accountId);
+		return session != null && session.send(command);
+	}
+
+	/**
+	 * Sends the same semantic command to every connected client.
+	 *
+	 * @return the number of clients the command was written to
+	 */
+	public int sendCommandToAll(CommandMessage command) {
+		if (command == null) {
+			return 0;
+		}
+		int sent = 0;
+		for (AccountSession session : sessions.values()) {
+			if (session.send(command)) {
+				sent++;
+			}
+		}
+		return sent;
+	}
+
+	/**
 	 * Sends a {@link StopMessage} to every currently connected client.
 	 *
 	 * @return the number of clients the message was written to
@@ -194,6 +233,24 @@ public final class IpcService {
 		return session != null && session.isConnected();
 	}
 
+	/**
+	 * Returns the PID reported by the connected Fabric mod, or {@code null} when
+	 * the account is not connected.
+	 */
+	public Long connectedPid(String accountId) {
+		AccountSession session = sessions.get(accountId);
+		return session == null ? null : session.remotePid();
+	}
+
+	/**
+	 * Returns the last state reported by the account, or {@code null} when no
+	 * state has arrived yet.
+	 */
+	public StateMessage lastState(String accountId) {
+		AccountSession session = sessions.get(accountId);
+		return session == null ? null : session.lastState;
+	}
+
 	public void addStatusListener(StatusListener listener) {
 		if (listener != null) {
 			listeners.addIfAbsent(listener);
@@ -206,10 +263,32 @@ public final class IpcService {
 		}
 	}
 
+	public void addStateListener(StateListener listener) {
+		if (listener != null) {
+			stateListeners.addIfAbsent(listener);
+		}
+	}
+
+	public void removeStateListener(StateListener listener) {
+		if (listener != null) {
+			stateListeners.remove(listener);
+		}
+	}
+
 	private void notifyStatus(String accountId, String status) {
 		for (StatusListener listener : listeners) {
 			try {
 				listener.onStatusChanged(accountId, status);
+			} catch (RuntimeException ignored) {
+				// A broken listener must not kill the transport threads.
+			}
+		}
+	}
+
+	private void notifyState(String accountId, StateMessage state) {
+		for (StateListener listener : stateListeners) {
+			try {
+				listener.onState(accountId, state);
 			} catch (RuntimeException ignored) {
 				// A broken listener must not kill the transport threads.
 			}
@@ -235,6 +314,7 @@ public final class IpcService {
 		private volatile long lastHeartbeatAt;
 		private volatile long lastStateAt;
 		private volatile StateMessage lastState;
+		private volatile Long remotePid;
 
 		private AccountSession(String accountId, Path gameDir, SessionInfo sessionInfo, NamedPipeServer server) {
 			this.accountId = accountId;
@@ -256,6 +336,10 @@ public final class IpcService {
 
 		private boolean isConnected() {
 			return transport != null;
+		}
+
+		private Long remotePid() {
+			return transport == null ? null : remotePid;
 		}
 
 		private void acceptLoop() {
@@ -340,6 +424,7 @@ public final class IpcService {
 				String sessionId = "session-" + accountId + "-"
 						+ Long.toHexString(System.nanoTime() & 0xFFFFFFFFL);
 				send(candidate, new HelloAck(sessionId, HEARTBEAT_SECONDS, MessageCodec.MAX_MESSAGE_BYTES));
+				remotePid = hello.pid();
 				updateStatus("подключено (pid " + hello.pid() + ", mod " + hello.modVersion() + ")");
 				return true;
 			} catch (IOException | RuntimeException e) {
@@ -492,6 +577,7 @@ public final class IpcService {
 					lastState = state;
 					lastStateAt = System.currentTimeMillis();
 					updateStatus(stateSummary(state));
+					notifyState(accountId, state);
 				}
 				case ErrorMessage error -> updateStatus(
 						"ошибка мода: " + error.code() + " " + error.message());
@@ -503,11 +589,17 @@ public final class IpcService {
 		}
 
 		private void finishReader(Transport active) {
-			if (transport == active) {
+			// Only the reader that owns the current transport may clear it and
+			// report "disconnected": an old reader finishing after a reconnect
+			// must not overwrite the status of the new connection.
+			boolean current = transport == active;
+			if (current) {
 				transport = null;
+				remotePid = null;
+				lastState = null;
 			}
 			closeQuietly(active);
-			if (!closed) {
+			if (current && !closed) {
 				updateStatus("нет подключения (ожидание мода)");
 			}
 		}
@@ -554,6 +646,8 @@ public final class IpcService {
 
 			Transport active = transport;
 			transport = null;
+			remotePid = null;
+			lastState = null;
 			closeQuietly(active);
 
 			closeQuietly(handshakeTransport);
